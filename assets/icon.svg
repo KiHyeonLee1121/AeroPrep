@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" role="img" aria-labelledby="title">
+  <title id="title">AeroPrep icon</title>
+  <style>
+    .layer { stroke: #174184; } .tile { fill: #1955D1; } .facet { fill: #087D9D; }
+    @media (prefers-color-scheme: dark) { .layer { stroke: #82A9FA; } .tile { fill: #6495FF; } .facet { fill: #58D4E9; } }
+  </style>
+  <g id="mark">
+    <path class="layer" d="M10 76v8l19 16 72-17" fill="none" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path class="tile" fill-rule="evenodd" d="M13 31 69 18 51 82l-22 5-16-14Zm11 8v13l4-1V42l11-3 1-4Zm8 36 12-3 1-4-9 2v-7l-4 1Z"/>
+    <path class="facet" fill-rule="evenodd" d="M75 17l12-3 16 15v40L57 80Zm8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0Z"/>
+  </g>
+</svg>
