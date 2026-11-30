@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "model_input": {"width": 640, "height": 640, "resize": "letterbox", "allow_upscale": true},
+  "coverage_goals": [
+    {"class_name": "corrosion", "object_short_side_px": {"lt": 10}, "view": "oblique",
+     "min_unique_images": 30, "min_confirmed_sites": 3}
+  ]
+}

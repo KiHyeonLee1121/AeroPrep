@@ -1,0 +1,3 @@
+archive,path,site_id,session,view,review,surface_distance_m
+roof-a.zip,data/flight-1/frame001.jpg,building-A,flight-1,oblique,reviewed,
+roof-b.zip,data/flight-2/frame001.jpg,building-B,flight-2,nadir,verified_background,5.2
