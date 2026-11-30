@@ -102,6 +102,7 @@ def mapped(project, source):
 
 
 def set_mapping(project, archive, label, target):
+    archive = str(Path(archive).resolve())
     target = target.strip()
     if not target:
         raise ValueError("Enter a canonical class name.")
