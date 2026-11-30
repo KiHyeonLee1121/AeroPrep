@@ -19,7 +19,12 @@ def main(argv=None):
     audit.add_argument("--profile", type=Path)
     audit.add_argument("--metadata", type=Path, help="CSV keyed by archive and internal image path")
     audit.add_argument("--out", required=True, type=Path, help="New report directory")
+    commands.add_parser("desktop", help="Open the local dataset preparation application")
     args = parser.parse_args(argv)
+    if args.command == "desktop":
+        from .desktop import launch
+        launch()
+        return 0
     if args.command == "audit":
         try:
             from .audit import run

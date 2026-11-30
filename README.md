@@ -5,6 +5,8 @@
 
 <p align="center">Aerial image dataset preparation, built around real-world sites.</p>
 
+[Open the desktop guide](examples/desktop.md) · [Windows builds](https://github.com/KiHyeonLee1121/AeroPrep/actions/workflows/checks.yml)
+
 ## Overview
 
 AeroPrep is a local desktop application being developed to prepare computer vision datasets from aerial imagery. It brings together multiple CVAT task backups, annotation review, site-level image grouping, and dataset splitting in a single workflow.

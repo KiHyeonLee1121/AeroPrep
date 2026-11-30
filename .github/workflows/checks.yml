@@ -1,4 +1,4 @@
-name: Stage 1 checks
+name: Test and build AeroPrep
 
 on: [push, pull_request]
 
@@ -18,3 +18,30 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install -r requirements-audit.txt
       - run: python -m unittest discover -s tests -v
+      - name: Build standalone Windows app
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install "pyinstaller>=6,<7"
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name AeroPrep AeroPrep.pyw
+      - name: Smoke test packaged application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $process = Start-Process -PassThru dist/AeroPrep/AeroPrep.exe
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) { throw "AeroPrep exited before opening a window" }
+              if ($process.MainWindowTitle -eq "AeroPrep") { $ready = $true; break }
+            }
+            if (-not $ready) { throw "Window did not open" }
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: AeroPrep-Windows-x64
+          path: dist/AeroPrep/
