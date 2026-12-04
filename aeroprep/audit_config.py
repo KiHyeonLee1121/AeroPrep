@@ -73,7 +73,8 @@ def sidecar(path, archives):
         return result
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
-        columns = {"archive", "path", "site_id", "session", "view", "review", "surface_distance_m"}
+        from .flight import FIELDS, validated
+        columns = {"archive", "path", "review"} | FIELDS
         if not {"archive", "path"} <= set(reader.fieldnames or []) or set(reader.fieldnames)-columns:
             raise ValueError("Unexpected metadata columns; archive and path are required")
         for row in reader:
@@ -90,7 +91,7 @@ def sidecar(path, archives):
                 if not math.isfinite(distance) or distance < 0:
                     raise ValueError("Invalid CSV surface_distance_m")
                 values["surface_distance_m"] = distance
-            result[key] = values
+            result[key] = {k:validated(k,v) if k in FIELDS else v for k,v in values.items()}
     return result
 
 

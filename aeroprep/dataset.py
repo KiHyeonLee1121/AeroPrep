@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from . import derivatives, reliability
+from . import derivatives, integrity, reliability
 from .flight import metadata
 from .imaging import area
 from .project import mapped, read_image, selected
@@ -24,6 +24,7 @@ def frozen_report(path):
         return None
     if Path(path).suffix.lower() == ".zip":
         with ZipFile(path) as z:
+            integrity.verify(z,required=False)
             report = json.loads(z.read("split-report.json"))
     else:
         report = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -60,7 +61,7 @@ def plan(project, ratios, seed, frozen=None, holdout=None):
         if field not in {"site_id","environment","lighting","view","session"} or not value:
             raise ValueError("Invalid holdout condition.")
         hold_sites = {site for site,keys in by_site.items() if any(
-            metadata(project["images"][k])[0].get(field)==value for k in keys)}
+            (site if field=="site_id" else metadata(project["images"][k])[0].get(field))==value for k in keys)}
         if not hold_sites or len(hold_sites)==len(by_site):
             raise ValueError("Holdout needs matching sites and independent development sites.")
         frozen = {k:s for s in hold_sites for k in by_site[s]}
@@ -100,10 +101,12 @@ def plan(project, ratios, seed, frozen=None, holdout=None):
         counts[split] += len(by_site[site])
         assignments.update({k: dict(site=site, split=split) for k in by_site[site]})
     stats = {}
+    conditions = {}
     for split in SPLITS:
         keys = [k for k, v in assignments.items() if v["split"] == split]
         objects = Counter(o["class"] for k in keys for o in mapped(
             project, project["images"][k]["sources"][chosen[k]]))
+        conditions[split] = [{"axis":axis,"value":v,"images":n} for (axis,v),n in sorted(reliability.strata(project,keys,chosen).items())]
         stats[split] = dict(images=len(keys), sites=len(
             {assignments[k]["site"] for k in keys}), objects=dict(objects))
     settings = dict(ratios=list(ratios),seed=seed,holdout=holdout,algorithm="group-balance-v2")
@@ -112,7 +115,7 @@ def plan(project, ratios, seed, frozen=None, holdout=None):
         raise ValueError("Fixed test deployment profile changed.")
     imbalance = {s:[list(k) for k in totals if not distributions[s][k]] for s in targets}
     return dict(version=1, seed=seed, ratios=list(ratios), assignments=assignments,
-                manifest=manifest,missing_strata=imbalance,
+                manifest=manifest,missing_strata=imbalance,condition_counts=conditions,
                 reserved_from_test_sites=reserved, stats=stats), chosen
 
 
@@ -133,8 +136,7 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
     report["derivation"] = options
     report["exported_counts"] = dict.fromkeys(SPLITS,0)
     assignments = report["assignments"]
-    classes = sorted({v for archive in project["archives"].values() for k, v in archive["mapping"].items()
-                      if archive["labels"][k] != "tag"})
+    classes = reliability.classes(project)
     cat = {name: i for i, name in enumerate(classes)}
     categories = [dict(id=i+1, name=n) for n, i in cat.items()]
     coco = {s: dict(images=[], annotations=[], categories=categories) for s in SPLITS}
@@ -146,8 +148,14 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
     try:
         with ExitStack() as stack:
             out = stack.enter_context(ZipFile(temp, "w", ZIP_DEFLATED, allowZip64=True))
+            hashes = {}
+            def write_text(name,text):
+                data = text.encode("utf-8")
+                out.writestr(name,data)
+                hashes[name] = sha256(data).hexdigest()
             archives = {}
             provenance = []
+            parents = {}
             annotation_id = 0
             serial = 0
             for key, assignment in sorted(assignments.items()):
@@ -160,6 +168,9 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                 if src["archive"] not in archives:
                     archives[src["archive"]] = stack.enter_context(ZipFile(src["archive"]))
                 image = read_image(archives[src["archive"]], src, key)
+                sources = [{k:s[k] for k in ("archive","task","frame","path","objects","tags","errors")} for s in row["sources"]]
+                if options:
+                    parents[key] = sources
                 variants = derivatives.variants(image,mapped(project,src),key,split,options)
                 for child,pixels,objects,lineage in variants:
                     tick()
@@ -168,11 +179,13 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                     w,h = pixels.size
                     dest = f"images/{split}/{child}.png"
                     with out.open(dest, "w", force_zip64=True) as fp:
-                        pixels.save(fp, "PNG")
+                        writer = integrity.HashWriter(fp)
+                        pixels.save(writer, "PNG")
+                        hashes[dest] = writer.digest.hexdigest()
                     provenance.append(dict(image=dest, sha256_original=key, selected_source=choices[key],
                                            site=assignment["site"],split=split,transform=lineage,
                                            object_lineage=[dict(id=o["id"],retained=o.get("retained_area_fraction",1.),box=o["box"]) for o in objects],
-                                           sources=[{k: s[k] for k in ("archive", "task", "frame", "path", "objects", "tags", "errors")} for s in row["sources"]]))
+                                           **({"parent_record":key} if options else {"sources":sources})))
                     labels = []
                     coco[split]["images"].append(dict(id=serial, width=w, height=h, file_name=dest))
                     for obj in objects:
@@ -195,22 +208,26 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                                       [val/(h if i % 2 else w) for i, val in enumerate(coords)])
                             labels.append(" ".join([str(cid), *(f"{n:.12g}" for n in values)]))
                     if fmt != "COCO":
-                        out.writestr(f"labels/{split}/{child}.txt", "".join(line+"\n" for line in labels))
+                        write_text(f"labels/{split}/{child}.txt", "".join(line+"\n" for line in labels))
             if fmt == "COCO":
                 for s, doc in coco.items():
-                    out.writestr(f"annotations/instances_{s}.json", json.dumps(doc))
+                    write_text(f"annotations/instances_{s}.json", json.dumps(doc))
             else:
                 lines = [f"{s}: images/{s}" for s in SPLITS if report["stats"][s]["images"]]
                 if not report["stats"]["train"]["images"]:
                     raise ValueError("YOLO training export requires at least one training site.")
                 if not report["stats"]["val"]["images"]:
                     lines.append("val: []")
-                out.writestr("data.yaml", "\n".join(lines)+"\nnames: " +
+                write_text("data.yaml", "\n".join(lines)+"\nnames: " +
                              json.dumps(classes, ensure_ascii=False)+"\n")
             report["excluded_images"] = [k for k, row in project["images"].items() if row["excluded"]]
             report["class_mapping"] = {a: v["mapping"] for a, v in project["archives"].items()}
-            out.writestr("split-report.json", json.dumps(report, ensure_ascii=False))
-            out.writestr("provenance.json", json.dumps(provenance, ensure_ascii=False))
+            write_text("split-report.json", json.dumps(report, ensure_ascii=False))
+            if options:
+                write_text("parent-sources.json",json.dumps(parents,ensure_ascii=False))
+            write_text("provenance.json", json.dumps(provenance, ensure_ascii=False))
+            out.writestr("integrity.json",json.dumps(dict(version=1,sha256=hashes),sort_keys=True))
+        tick()
         if os.name == "nt":
             os.rename(temp, path)
         else:
