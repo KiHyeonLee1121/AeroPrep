@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from . import reliability
+from . import derivatives, reliability
 from .flight import metadata
 from .imaging import area
 from .project import mapped, read_image, selected
@@ -116,10 +116,22 @@ def plan(project, ratios, seed, frozen=None, holdout=None):
                 reserved_from_test_sites=reserved, stats=stats), chosen
 
 
-def export(project, path, fmt, ratios, seed, frozen=None):
+def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdout=None, tick=lambda:None):
     if fmt not in FORMATS:
         raise ValueError("Unknown dataset format")
-    report, choices = plan(project, ratios, seed, frozen)
+    options = options or {}
+    if options.get("mode") not in (None,"tiling","stress"):
+        raise ValueError("Unknown export mode.")
+    stress = options.get("mode")=="stress"
+    if stress and (options.get("split") not in ("val","test") or not options.get("conditions")
+                   or set(options["conditions"])-set(derivatives.CONDITIONS)
+                   or len(set(options["conditions"]))!=len(options["conditions"])):
+        raise ValueError("Choose an evaluation split and distinct supported conditions.")
+    report, choices = plan(project, ratios, seed, frozen,holdout)
+    if stress and (fmt!="COCO" or not report["stats"][options["split"]]["images"]):
+        raise ValueError("Stress testing needs COCO and a populated evaluation split.")
+    report["derivation"] = options
+    report["exported_counts"] = dict.fromkeys(SPLITS,0)
     assignments = report["assignments"]
     classes = sorted({v for archive in project["archives"].values() for k, v in archive["mapping"].items()
                       if archive["labels"][k] != "tag"})
@@ -137,42 +149,53 @@ def export(project, path, fmt, ratios, seed, frozen=None):
             archives = {}
             provenance = []
             annotation_id = 0
-            for serial, (key, assignment) in enumerate(sorted(assignments.items()), 1):
+            serial = 0
+            for key, assignment in sorted(assignments.items()):
+                tick()
+                split = assignment["split"]
+                if stress and split!=options["split"]:
+                    continue
                 row = project["images"][key]
                 src = row["sources"][choices[key]]
                 if src["archive"] not in archives:
                     archives[src["archive"]] = stack.enter_context(ZipFile(src["archive"]))
                 image = read_image(archives[src["archive"]], src, key)
-                w, h = image.size
-                split = assignment["split"]
-                dest = f"images/{split}/{key}.png"
-                with out.open(dest, "w", force_zip64=True) as fp:
-                    image.save(fp, "PNG")
-                provenance.append(dict(image=dest, sha256_original=key, selected_source=choices[key],
-                                       sources=[{k: s[k] for k in ("archive", "task", "frame", "path", "objects", "tags", "errors")} for s in row["sources"]]))
-                labels = []
-                coco[split]["images"].append(dict(id=serial, width=w, height=h, file_name=dest))
-                for obj in mapped(project, src):
-                    cid = cat[obj["class"]]
-                    x, y, u, v = obj["box"]
-                    points = obj["points"]
-                    coords = [n for pair in points for n in pair]
-                    if fmt == "YOLO Segmentation" and obj["type"] != "polygon":
-                        raise ValueError(
-                            f"Segmentation requires a polygon for {src['path']} object {obj['id']}")
-                    if fmt == "COCO":
-                        annotation_id += 1
-                        ann = dict(id=annotation_id, image_id=serial, category_id=cid+1, bbox=[x, y, u-x, v-y],
-                                   area=area(points), iscrowd=0)
-                        if obj["type"] == "polygon":
-                            ann["segmentation"] = [coords]
-                        coco[split]["annotations"].append(ann)
-                    else:
-                        values = ([(x+u)/(2*w), (y+v)/(2*h), (u-x)/w, (v-y)/h] if fmt == "YOLO Detection" else
-                                  [val/(h if i % 2 else w) for i, val in enumerate(coords)])
-                        labels.append(" ".join([str(cid), *(f"{n:.12g}" for n in values)]))
-                if fmt != "COCO":
-                    out.writestr(f"labels/{split}/{key}.txt", "".join(line+"\n" for line in labels))
+                variants = derivatives.variants(image,mapped(project,src),key,split,options)
+                for child,pixels,objects,lineage in variants:
+                    tick()
+                    serial += 1
+                    report["exported_counts"][split] += 1
+                    w,h = pixels.size
+                    dest = f"images/{split}/{child}.png"
+                    with out.open(dest, "w", force_zip64=True) as fp:
+                        pixels.save(fp, "PNG")
+                    provenance.append(dict(image=dest, sha256_original=key, selected_source=choices[key],
+                                           site=assignment["site"],split=split,transform=lineage,
+                                           object_lineage=[dict(id=o["id"],retained=o.get("retained_area_fraction",1.),box=o["box"]) for o in objects],
+                                           sources=[{k: s[k] for k in ("archive", "task", "frame", "path", "objects", "tags", "errors")} for s in row["sources"]]))
+                    labels = []
+                    coco[split]["images"].append(dict(id=serial, width=w, height=h, file_name=dest))
+                    for obj in objects:
+                        cid = cat[obj["class"]]
+                        x, y, u, v = obj["box"]
+                        points = obj["points"]
+                        coords = [n for pair in points for n in pair]
+                        if fmt == "YOLO Segmentation" and (obj["type"] != "polygon" or len(obj.get("rings",[points]))!=1):
+                            raise ValueError(
+                                f"YOLO segmentation requires one connected polygon for {src['path']} object {obj['id']}")
+                        if fmt == "COCO":
+                            annotation_id += 1
+                            ann = dict(id=annotation_id, image_id=serial, category_id=cid+1, bbox=[x, y, u-x, v-y],
+                                       area=sum(area(r) for r in obj.get("rings",[points])), iscrowd=0)
+                            if obj["type"] == "polygon":
+                                ann["segmentation"] = [[n for pt in r for n in pt] for r in obj.get("rings",[points])]
+                            coco[split]["annotations"].append(ann)
+                        else:
+                            values = ([(x+u)/(2*w), (y+v)/(2*h), (u-x)/w, (v-y)/h] if fmt == "YOLO Detection" else
+                                      [val/(h if i % 2 else w) for i, val in enumerate(coords)])
+                            labels.append(" ".join([str(cid), *(f"{n:.12g}" for n in values)]))
+                    if fmt != "COCO":
+                        out.writestr(f"labels/{split}/{child}.txt", "".join(line+"\n" for line in labels))
             if fmt == "COCO":
                 for s, doc in coco.items():
                     out.writestr(f"annotations/instances_{s}.json", json.dumps(doc))
