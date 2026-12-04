@@ -10,7 +10,7 @@ from .backup import open_source
 from PIL import Image, ImageOps
 
 from .backup import inspect_backup
-from .imaging import coordinate_image, geometry, quality
+from .imaging import coordinate_image, geometry, quality, color_signature
 from .audit_config import capture
 
 
@@ -18,7 +18,7 @@ def new_project():
     return dict(version=1, archives={}, images={}, rejected=[])
 
 
-def save(project, path):
+def save(project, path, *, exclusive=False):
     with NamedTemporaryFile("w", dir=Path(path).parent, delete=False, encoding="utf-8") as tmp:
         try:
             json.dump(project, tmp, ensure_ascii=False, allow_nan=False)
@@ -27,7 +27,13 @@ def save(project, path):
             os.unlink(tmp.name)
             raise
     try:
-        os.replace(tmp.name, path)
+        if exclusive:
+            if os.name=="nt":
+                os.rename(tmp.name,path)
+            else:
+                os.link(tmp.name,path)
+        else:
+            os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -74,6 +80,7 @@ def import_archive(project, path):
             try:
                 image = read_image(archive, source, digest, inspect=True)
                 source["quality"] = quality(image)
+                source["color_signature"] = color_signature(image)
                 size = list(image.size)
                 # A small intensity grid retains layout for rotation-aware candidate retrieval.
                 descriptor = list(image.convert("L").resize((16, 16), Image.Resampling.BOX).tobytes())

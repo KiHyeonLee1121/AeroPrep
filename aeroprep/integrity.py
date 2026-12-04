@@ -35,4 +35,26 @@ def verify(archive, tick=lambda: None, required=True):
                 h.update(chunk)
         if h.hexdigest() != expected:
             raise ValueError(f"Dataset content hash changed: {name}")
-    return dict(verified_members=len(entries), algorithm="SHA-256")
+    report = json.loads(archive.read("split-report.json"))
+    lineage = json.loads(archive.read("provenance.json"))
+    image_names = {name for name in entries if name.startswith("images/")}
+    sites = {}
+    seen = set()
+    for row in lineage:
+        tick()
+        name, key = row["image"], row["sha256_original"]
+        parent = report["assignments"].get(key)
+        if parent is None or name in seen:
+            raise ValueError("Missing parent or duplicate provenance record.")
+        split, site = parent["split"], parent["site"]
+        if (
+            row["site"] != site
+            or row["split"] != split
+            or not name.startswith(f"images/{split}/")
+            or sites.setdefault(site, split) != split
+        ):
+            raise ValueError("Derived image or site crosses its assigned split.")
+        seen.add(name)
+    if seen != image_names:
+        raise ValueError("Image inventory does not match parent provenance.")
+    return dict(verified_members=len(entries), verified_parent_links=len(seen), algorithm="SHA-256")

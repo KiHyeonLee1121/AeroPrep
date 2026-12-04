@@ -27,7 +27,7 @@ from . import (
     reliability,
     site_graph,
 )
-from .imaging import quality
+from .imaging import color_signature, quality
 
 
 def formatted(value):
@@ -60,12 +60,13 @@ def enrich(data, tick):
         for key, row in data["images"].items():
             for src in row["sources"]:
                 tick()
-                if src.get("size") and "quality" not in src:
+                if src.get("size") and ("quality" not in src or "color_signature" not in src):
                     path = src["archive"]
                     if path not in archives:
                         archives[path] = stack.enter_context(open_source(path))
                     image = project.read_image(archives[path], src, key, inspect=True)
                     src["quality"] = quality(image)
+                    src["color_signature"] = color_signature(image)
 
 
 class Workbench:
@@ -85,6 +86,7 @@ class Workbench:
                 ("Duplicate", self.duplicate),
                 ("Export profile", self.export_profile),
                 ("Project geometry", self.geometry),
+                ("Compare with dataset", self.fit),
             ],
             "Coverage analysis": [("Coverage matrix", self.coverage)],
             "Site identity graph": [
@@ -95,6 +97,7 @@ class Workbench:
             ],
             "Data acquisition guide": [("Generate guide", self.guide)],
             "Adaptive tiling": [
+                ("Tiling settings", self.tile_settings),
                 ("Preview selected image", self.preview_tiles),
                 ("Export training tiles", self.tiles),
             ],
@@ -253,6 +256,17 @@ class Workbench:
         if p:
             project.save(cfg, p)
 
+    def fit(self):
+        cfg = self.cfg()
+
+        def finish(r):
+            rows = [dict(field=k, target=v["target"], **v["counts"]) for k, v in r["operating_match"].items()]
+            self.show("Deployment fit", rows + r["projections"], r)
+
+        self.run(
+            "Compare deployment conditions", lambda: analysis.analyze(self.data, cfg, tick=self.tick), finish
+        )
+
     def geometry(self):
         cfg = self.cfg()
         rows = deployment.project_geometry(cfg)
@@ -386,7 +400,12 @@ class Workbench:
     def graph(self):
         def finish(r):
             rows = [dict(site=k, members=v, count=len(v)) for k, v in r["groups"].items()]
-            self.show("Site identity graph", rows + r["candidates"] + r["contradictions"], r)
+            decisions = [
+                dict(pair=pair, decision=state, geometry=r["reviewed_geometry"].get("/".join(pair)))
+                for field, state in (("confirmed", "same"), ("different", "different"))
+                for pair in r[field]
+            ]
+            self.show("Site identity graph", rows + decisions + r["candidates"] + r["contradictions"], r)
             for i, row in enumerate(rows[:1000]):
                 for key in row["members"][:100]:
                     self.table.insert(str(i), "end", text=self.data["images"][key]["sources"][0]["path"])
@@ -504,7 +523,9 @@ class Workbench:
         objects = project.mapped(self.data, src)
 
         def work():
-            plan = derivatives.recommend(src["size"], objects, cfg["model_input"])
+            plan = derivatives.recommend(
+                src["size"], objects, cfg["model_input"], **self.data.get("tiling", {})
+            )
             with open_source(src["archive"]) as z:
                 image = project.read_image(z, src, key)
             draw = ImageDraw.Draw(image)
@@ -540,11 +561,16 @@ class Workbench:
                 lambda: dataset.export(
                     self.data, p, fmt, *settings, options=options, holdout=self.holdout, tick=self.tick
                 ),
-                lambda r: self.show("Exported dataset", [r["exported_counts"]], r),
+                lambda r: self.show(
+                    "Exported dataset",
+                    [dict(condition=k, **v) for k, v in r.get("simulated_geometry", {}).items()]
+                    or [r["exported_counts"]],
+                    r,
+                ),
             )
 
-    def tiles(self):
-        model = self.cfg()["model_input"]
+    def tile_settings(self):
+        self.require()
         engine = prompt_choice(self.parent, "Window generator", ["native", "sahi"])
         budget = (
             ask.askinteger("Tiling budget", "Maximum tiles per training image", minvalue=1, initialvalue=64)
@@ -552,9 +578,15 @@ class Workbench:
             else None
         )
         if budget:
-            self.derived(
-                dict(mode="tiling", engine=engine, max_tiles=budget, model_input=model), self.studio.fmt.get()
-            )
+            self.data["tiling"] = dict(engine=engine, max_tiles=budget)
+            self.studio.persist()
+            self.note.configure(text=f"{engine} grid · maximum {budget} tiles per image")
+
+    def tiles(self):
+        self.derived(
+            dict(mode="tiling", model_input=self.cfg()["model_input"], **self.data.get("tiling", {})),
+            self.studio.fmt.get(),
+        )
 
     def stress(self):
         model = self.cfg()["model_input"]
@@ -592,7 +624,13 @@ class Workbench:
             def finish(r):
                 self.feedback = r
                 self.show(
-                    "Simulated model evaluation", [dict(condition=k, **v) for k, v in r["results"].items()], r
+                    "Simulated model evaluation",
+                    [
+                        dict(condition=k, metric=kind, **scores)
+                        for k, v in r["results"].items()
+                        for kind, scores in v.items()
+                    ],
+                    r,
                 )
 
             self.run("Model evaluation", lambda: evaluation.evaluate(archive, model, tick=self.tick), finish)
@@ -637,7 +675,7 @@ class Workbench:
                 parent_split="train",
                 selected=sorted(keep),
             )
-            project.save(data, path)
+            project.save(data, path, exclusive=True)
             return r
 
         self.run(

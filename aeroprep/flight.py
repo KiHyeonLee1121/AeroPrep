@@ -165,7 +165,9 @@ def capture_time(source, utc_offset_h):
         return None
     try:
         dt = datetime.strptime(capture["datetime_original"], "%Y:%m:%d %H:%M:%S")
-        return dt.replace(tzinfo=timezone.utc).timestamp() - 3600 * utc_offset_h
+        return (
+            dt.replace(tzinfo=timezone.utc).timestamp() + capture.get("subsecond_s", 0) - 3600 * utc_offset_h
+        )
     except ValueError:
         return None
 
@@ -238,7 +240,12 @@ def integrate(project, path, archive, offset_s=0.0, tolerance_s=0.25, utc_offset
                     if k != j
                 )
                 if abs(delta) <= tolerance_s and values[j] is not None and not ambiguous:
-                    evidence[field] = dict(value=values[j], delta_s=delta, log_time_s=times[j])
+                    evidence[field] = dict(
+                        value=values[j],
+                        delta_s=delta,
+                        log_time_s=times[j],
+                        camera_time_resolution_s=src.get("capture", {}).get("timestamp_resolution_s"),
+                    )
         if key in direct:
             evidence.update({k: dict(value=v, delta_s=None) for k, v in direct[key].items()})
             found.add(key)

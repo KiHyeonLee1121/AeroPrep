@@ -10,9 +10,14 @@ from . import coverage, deployment, site_graph
 def observations(project, cfg, tick):
     deployment.validate(cfg)
     rows = coverage.project_rows(project, cfg, tick)
-    neighbors = {r["id"]: 0 for r in rows if project["images"][r["id"]].get("descriptor")}
+    neighbors = {}
+    for r in rows:
+        source = project["images"][r["id"]]
+        grid = source.get("descriptor") or []
+        if len(set(grid)) > 1 or any(v.get("color_signature") for v in source["sources"]):
+            neighbors[r["id"]] = 0
     for edge in site_graph.candidates(project, tick, include_reviewed=True):
-        if "visual" in edge["evidence"]:
+        if {"color", "visual"}.intersection(edge["evidence"]):
             for key in edge["pair"]:
                 neighbors[key] += 1
     return rows, neighbors
@@ -78,16 +83,17 @@ def analyze(project, cfg, axes=("class", "input_size"), tick=lambda: None):
         sizes = [
             min(p["input_wh"]) for p in projections if p["class_name"] == g["class_name"] and p["input_wh"]
         ]
+        near = max(cfg["distance_m"][0], g.get("min_surface_distance_m", 0))
+        far = min(cfg["distance_m"][1], g.get("max_surface_distance_m", math.inf))
         guide.append(
             dict(
+                class_name=g["class_name"],
                 conditions=conditions,
                 missing=deficit,
                 priority=max(fractions),
                 action="collect" if any(lo for lo, hi in deficit.values()) else "review",
-                distance_m=[
-                    g.get("min_surface_distance_m", cfg["distance_m"][0]),
-                    g.get("max_surface_distance_m", cfg["distance_m"][1]),
-                ],
+                distance_m=[near, far] if near <= far else None,
+                distance_goal_outside_profile=near > far,
                 incidence_deg=g.get("incidence_deg", cfg["incidence_deg"]),
                 expected_short_px=[min(sizes), max(sizes)] if sizes else None,
                 review_images=sorted(
@@ -128,13 +134,10 @@ def subset(project, cfg, budget_images, budget_bytes=None, tick=lambda: None, ex
         and (type(budget_bytes) is not int or budget_bytes < 1)
     ):
         raise ValueError("Supply positive integer budgets.")
-    rows, neighbors = observations(project, cfg, tick)
     blocked = set(exclude)
-    rows = [
-        r
-        for r in rows
-        if r["valid"] and r["id"] not in blocked and (budget_bytes is None or r["bytes"] is not None)
-    ]
+    training = dict(project, images={k: v for k, v in project["images"].items() if k not in blocked})
+    rows, neighbors = observations(training, cfg, tick)
+    rows = [r for r in rows if r["valid"] and (budget_bytes is None or r["bytes"] is not None)]
     features, frequency, weights = {}, Counter(), {}
     by_key = {r["id"]: r for r in rows}
     for r in rows:

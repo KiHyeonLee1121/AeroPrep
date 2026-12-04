@@ -144,3 +144,15 @@ def measure(points, image, model, polygon):
         result.update(area_px2=area(points), input_area_px2=area(points)*sx*sy,
                       mask_pixels=int(raster([(px-left, py-top) for px, py in scaled], extent).sum()))
     return result
+
+
+def color_signature(image):
+    """Compact normalized RGB histogram on a thumbnail; independent of rotation."""
+    sample = image.resize((min(96,image.width), min(96,image.height)), Image.Resampling.BOX)
+    pixels = np.asarray(sample.convert("RGB"),dtype=np.uint8)//64
+    bins = pixels[:,:,0]*16 + pixels[:,:,1]*4 + pixels[:,:,2]
+    counts = np.bincount(bins.ravel(), minlength=64)
+    # A nearly single-color frame has little discriminating appearance evidence.
+    if counts.max()/counts.sum() > .95:
+        return None
+    return np.round(255*counts/counts.sum()).astype(int).tolist()

@@ -12,6 +12,7 @@ def candidates(project, tick=lambda: None, include_reviewed=False):
     keys = sorted(k for k, r in images.items() if not r["excluded"])
     buckets = defaultdict(list)
     vectors = {}
+    colors = {}
     # Seeded random-hyperplane bands on four orientations of cached descriptors.
     planes = np.random.default_rng(2026).normal(size=(32, 256)).astype("f")
     for key in keys:
@@ -29,6 +30,15 @@ def candidates(project, tick=lambda: None, include_reviewed=False):
                 for band in range(4):
                     for h in set(hashes[:, band]):
                         buckets["visual", band, int(h)].append(key)
+        histogram = next(
+            (s["color_signature"] for s in row.get("sources", []) if s.get("color_signature")), None
+        )
+        if histogram:
+            counts = np.asarray(histogram, dtype=float)
+            colors[key] = np.sqrt(counts / counts.sum())
+            for band in np.argsort(-counts, kind="stable")[:3]:
+                if counts[band]:
+                    buckets["color", int(band)].append(key)
         meta, _ = metadata(row)
         for field in ("session", "video"):
             if meta.get(field):
@@ -54,6 +64,9 @@ def candidates(project, tick=lambda: None, include_reviewed=False):
     for pair, reasons in evidence.items():
         a, b = pair
         score = float(max(vectors[a] @ vectors[b][0])) if a in vectors and b in vectors else 0.0
+        affinity = float(colors[a] @ colors[b]) if a in colors and b in colors else None
+        if affinity is None or affinity < 0.92:
+            reasons.discard("color")
         if score < 0.65:
             reasons.discard("visual")
         if (
@@ -62,7 +75,11 @@ def candidates(project, tick=lambda: None, include_reviewed=False):
             and (pair in rejected or images[a]["site"] and images[a]["site"] == images[b]["site"])
         ):
             continue
-        edges.append(dict(pair=list(pair), similarity=min(1.0, score), evidence=sorted(reasons)))
+        edges.append(
+            dict(
+                pair=list(pair), similarity=min(1.0, score), color_affinity=affinity, evidence=sorted(reasons)
+            )
+        )
     return sorted(edges, key=lambda e: (-len(e["evidence"]), -e["similarity"], e["pair"]))
 
 

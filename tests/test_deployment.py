@@ -378,3 +378,43 @@ class DeploymentTests(unittest.TestCase):
         row["sources"][0]["capture"]["capture_epoch_s"] = 11
         flight.integrate(self.data, path, self.archive, tolerance_s=2)
         self.assertNotIn("lighting", flight.metadata(row)[0])
+
+    def test_multi_part_polygon_and_wrong_parent(self):
+        if not find_spec("shapely"):
+            self.skipTest("tiling extra")
+        from aeroprep.integrity import verify
+        from hashlib import sha256
+
+        concave = dict(points=[(0, 0), (10, 0), (10, 10), (7, 10), (7, 2), (3, 2), (3, 10), (0, 10)])
+        (pieces,) = derivatives.tile_objects([concave], (0, 4, 10, 8))
+        self.assertEqual(len(pieces["rings"]), 2)
+        original = self.dir / "export.zip"
+        dataset.export(self.data, original, "COCO", [1, 1, 1], 123)
+        with ZipFile(original) as z:
+            contents = {n: z.read(n) for n in z.namelist()}
+        provenance = json.loads(contents["provenance.json"])
+        provenance[0]["split"] = "test" if provenance[0]["split"] != "test" else "train"
+        contents["provenance.json"] = json.dumps(provenance).encode()
+        inventory = json.loads(contents["integrity.json"])
+        inventory["sha256"]["provenance.json"] = sha256(contents["provenance.json"]).hexdigest()
+        contents["integrity.json"] = json.dumps(inventory).encode()
+        altered = self.dir / "altered.zip"
+        with ZipFile(altered, "w") as z:
+            for name, data in contents.items():
+                z.writestr(name, data)
+        with ZipFile(altered) as z, self.assertRaisesRegex(ValueError, "split"):
+            verify(z)
+
+    def test_color_candidates_need_review(self):
+        from aeroprep.imaging import color_signature
+
+        pixels = np.zeros((40, 40, 3), dtype="uint8")
+        pixels[:20, :, 0] = 255
+        pixels[20:, :, 1] = 255
+        signature = color_signature(Image.fromarray(pixels))
+        p = project.new_project()
+        for key in ("a", "b"):
+            p["images"][key] = dict(excluded=False, site="", sources=[dict(color_signature=signature)])
+        (edge,) = site_graph.candidates(p)
+        self.assertIn("color", edge["evidence"])
+        self.assertFalse(p["images"]["a"]["site"])

@@ -104,10 +104,14 @@ def capture(image):
     if stamp:
         from datetime import datetime
         values["datetime_original"] = str(stamp)
+        subseconds = str(details.get(37521,exif.get(37521,""))).strip()
+        digits = subseconds[:9] if subseconds.isascii() and subseconds.isdigit() else ""
+        values["subsecond_s"] = float("0."+digits) if digits else 0.
+        values["timestamp_resolution_s"] = 10.**-len(digits)
         offset = details.get(36881, exif.get(36881))
         if offset:
             try:
-                values["capture_epoch_s"] = datetime.strptime(str(stamp)+str(offset), "%Y:%m:%d %H:%M:%S%z").timestamp()
+                values["capture_epoch_s"] = datetime.strptime(str(stamp)+str(offset), "%Y:%m:%d %H:%M:%S%z").timestamp()+values["subsecond_s"]
             except ValueError:
                 pass
     gps = exif.get_ifd(34853) if 34853 in exif else {}

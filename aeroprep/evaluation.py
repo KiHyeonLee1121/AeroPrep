@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 from contextlib import redirect_stdout
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+from importlib.metadata import version
 from io import BytesIO, StringIO
 import json
 import os
@@ -161,6 +162,7 @@ def evaluate(archive, model_path, threshold=0.25, tick=lambda: None):
         raise ValueError("Invalid confidence threshold.")
     with ZipFile(archive) as z:
         verify(z, tick)
+        inventory = sha256(z.read("integrity.json")).hexdigest()
         report = json.loads(z.read("split-report.json"))
         settings = report.get("derivation", {})
         if settings.get("mode") != "stress" or "baseline" not in settings["conditions"]:
@@ -216,6 +218,19 @@ def evaluate(archive, model_path, threshold=0.25, tick=lambda: None):
         results=results,
         feedback=feedback,
         model_sha256=model_hash,
+        class_names=names,
+        simulation=settings,
+        inventory_sha256=inventory,
+        runtime_versions={
+            name: version(name)
+            for name in (
+                "Pillow",
+                "numpy",
+                "pycocotools",
+                "onnxruntime" if Path(model_path).suffix.lower() == ".onnx" else "ultralytics",
+            )
+        },
+        prediction_confidence_floor=0.001,
         split=settings["split"],
         manifest=report["manifest"],
         threshold=threshold,

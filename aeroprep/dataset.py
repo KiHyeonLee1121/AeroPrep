@@ -110,7 +110,7 @@ def plan(project, ratios, seed, frozen=None, holdout=None):
         conditions[split] = [{"axis":axis,"value":v,"images":n} for (axis,v),n in sorted(reliability.strata(project,keys,chosen).items())]
         stats[split] = dict(images=len(keys), sites=len(
             {assignments[k]["site"] for k in keys}), objects=dict(objects))
-    settings = dict(ratios=list(ratios),seed=seed,holdout=holdout,algorithm="group-balance-v2")
+    settings = dict(ratios=list(ratios),seed=seed,holdout=list(holdout) if holdout else None,algorithm="group-balance-v2")
     manifest = reliability.manifest(project,assignments,chosen,settings)
     if locked and locked["profile_digest"]!=manifest["profile_digest"]:
         raise ValueError("Fixed test deployment profile changed.")
@@ -157,6 +157,7 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
             archives = {}
             provenance = []
             parents = {}
+            geometry_stats = {}
             annotation_id = 0
             serial = 0
             for key, assignment in sorted(assignments.items()):
@@ -178,6 +179,19 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                     serial += 1
                     report["exported_counts"][split] += 1
                     w,h = pixels.size
+                    if stress:
+                        from .imaging import transform
+                        sx,sy,_,_ = transform((w,h),options["model_input"])
+                        stats = geometry_stats.setdefault(lineage["condition"],dict(images=0,objects=0,short_under_8px=0,
+                                                                               shortest_input_px=None))
+                        stats["images"] += 1
+                        for obj in objects:
+                            x,y,u,v = obj["box"]
+                            short = min((u-x)*sx,(v-y)*sy)
+                            stats["objects"] += 1
+                            stats["short_under_8px"] += short<8
+                            if stats["shortest_input_px"] is None or short<stats["shortest_input_px"]:
+                                stats["shortest_input_px"] = short
                     dest = f"images/{split}/{child}.png"
                     with out.open(dest, "w", force_zip64=True) as fp:
                         writer = integrity.HashWriter(fp)
@@ -221,6 +235,8 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                     lines.append("val: []")
                 write_text("data.yaml", "\n".join(lines)+"\nnames: " +
                              json.dumps(classes, ensure_ascii=False)+"\n")
+            if stress:
+                report["simulated_geometry"] = geometry_stats
             report["excluded_images"] = [k for k, row in project["images"].items() if row["excluded"]]
             report["class_mapping"] = {a: v["mapping"] for a, v in project["archives"].items()}
             write_text("split-report.json", json.dumps(report, ensure_ascii=False))
