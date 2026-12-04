@@ -1,5 +1,6 @@
 """Read image task backups without extracting their contents."""
 
+from contextlib import nullcontext
 import hashlib
 import json
 import math
@@ -269,9 +270,42 @@ def _inspect(archive, path):
     }
 
 
+class ImageFolder:
+    def __init__(self,path):
+        self.root = Path(path).resolve()
+
+    def open(self,name):
+        path = (self.root/name).resolve()
+        if path.parent!=self.root:
+            raise BackupError("Image is outside its source folder.")
+        return path.open("rb")
+
+    def read(self,name):
+        with self.open(name) as fp:
+            return fp.read()
+
+
+def open_source(path):
+    return nullcontext(ImageFolder(path)) if Path(path).is_dir() else ZipFile(path)
+
+
+def inspect_folder(path):
+    source = ImageFolder(path)
+    members = sorted(p.name for p in path.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+    if not members:
+        raise BackupError("No supported images in this folder.")
+    frames = [dict(frame=i,path=name,width=None,height=None,sha256=_sha256(source,name),
+                   deleted=False,annotations=[]) for i,name in enumerate(members)]
+    return dict(archive=str(path),task=path.name,ordering="filename",labels={},frames=frames,
+                frame_count=len(frames),unlabeled_frames=list(range(len(frames))),class_counts={},shape_counts={},
+                warnings=[],kind="image_folder")
+
+
 def inspect_backup(path):
     path = Path(path)
     try:
+        if path.is_dir():
+            return inspect_folder(path)
         with ZipFile(path) as archive:
             return _inspect(archive, path)
     except (OSError, BadZipFile, RuntimeError, NotImplementedError, UnicodeError) as error:

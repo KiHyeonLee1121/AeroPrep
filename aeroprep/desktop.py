@@ -1,18 +1,20 @@
 """Local desktop project review and dataset export."""
 import copy
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from argparse import Namespace
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog as fd, messagebox, simpledialog, ttk
-from zipfile import ZipFile
+from .backup import open_source
 
 from PIL import Image, ImageDraw, ImageTk
 
 from . import audit, dataset, project as projects
 from .coverage import compare
 from .matching import evidence
+from . import site_graph
+from .workbench import Workbench
 
 
 class Studio:
@@ -30,7 +32,7 @@ class Studio:
         top = ttk.Frame(root, padding=8)
         top.pack(fill="x")
         for name, fn in [("Open project", self.open_project), ("New project", self.new),
-                         ("Import backups", self.add), ("Audit backups", self.audit_backups)]:
+                         ("Import backups", self.add), ("Import image folder",self.add_folder), ("Audit backups", self.audit_backups)]:
             self.button(top, name, fn)
         ttk.Label(top, textvariable=self.status).pack(side="left", padx=12)
         tabs = ttk.Notebook(root)
@@ -89,6 +91,9 @@ class Studio:
         self.button(bar, "Export ZIP", self.export)
         self.stats = ttk.Label(output, justify="left", wraplength=900)
         self.stats.pack(anchor="w", pady=10)
+        deployment_page = ttk.Frame(tabs,padding=8)
+        tabs.add(deployment_page,text="Deployment workspace")
+        self.deployment = Workbench(self,deployment_page)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def button(self, parent, text, fn):
@@ -126,7 +131,15 @@ class Studio:
                 return
             self.busy = False
             self.status.set("Ready")
-            self.call(lambda: done(future.result()))
+            try:
+                result = future.result()
+            except CancelledError:
+                self.status.set("Cancelled")
+            except Exception as err:
+                self.status.set("Operation failed")
+                messagebox.showerror("AeroPrep",str(err),parent=self.root)
+            else:
+                self.call(lambda: done(result))
         self.root.after(80, poll)
 
     def close(self):
@@ -149,11 +162,19 @@ class Studio:
     def install(self, data, path):
         self.project, self.path = data, path
         self.unlock()
+        self.deployment.reset()
         self.root.title(f"AeroPrep · {Path(path).stem}")
         self.refresh()
 
     def add(self):
         files = fd.askopenfilenames(filetypes=[("CVAT task backup", "*.zip")])
+        self.import_sources(files)
+
+    def add_folder(self):
+        path = fd.askdirectory(title="Folder containing original images")
+        self.import_sources([path] if path else [])
+
+    def import_sources(self,files):
         if not files:
             return
         if not self.path:
@@ -229,8 +250,7 @@ class Studio:
             site = simpledialog.askstring(
                 "Site assignment", "Site ID for the selected images", initialvalue=rows[0]["site"])
             if site and site.strip():
-                for row in rows:
-                    row["site"] = site.strip()
+                site_graph.assign(self.project,self.frames.selection(),site)
                 self.persist()
 
     def toggle(self):
@@ -278,7 +298,7 @@ class Studio:
 
     def render(self, key, idx, labels):
         source = self.project["images"][key]["sources"][idx]
-        with ZipFile(source["archive"]) as z:
+        with open_source(source["archive"]) as z:
             image = projects.read_image(z, source, key)
         w, h = image.size
         image.thumbnail((440, 235))
@@ -345,6 +365,8 @@ class Studio:
                 images = [self.render(k, 0, False) for k in keys]
                 matches, inliers = evidence(*images)
                 self.display(self.site_images, images)
+                self.pair_evidence = dict(pair=list(keys),matches=matches,inliers=inliers,
+                                          basis="Review thumbnails, local feature geometry")
                 self.site_note.configure(
                     text=f"{matches} local feature matches · {inliers} geometrically consistent. Confirm site identity visually.")
             self.call(show)
@@ -357,11 +379,13 @@ class Studio:
         site = simpledialog.askstring("Confirm site", "Site ID for these two images",
                                       initialvalue=rows[0]["site"] or rows[1]["site"])
         if site and site.strip():
-            for row in rows:
-                row["site"] = site.strip()
+            site_graph.decide(self.project,keys,True,site)
             self.advance(keys)
 
     def advance(self, keys):
+        metrics = getattr(self,"pair_evidence",{})
+        if metrics.get("pair")==list(keys):
+            self.project.setdefault("review_evidence",{})["/".join(keys)] = metrics
         remaining = [(p, s) for p, s in self.pairs if p != keys and not (
             self.project["images"][p[0]]["site"] and
             self.project["images"][p[0]]["site"] == self.project["images"][p[1]]["site"])]
@@ -371,13 +395,14 @@ class Studio:
     def reject(self):
         keys = self.pair()
         if keys:
-            self.project["rejected"].append(list(keys))
+            site_graph.decide(self.project,keys,False)
             self.advance(keys)
 
     def lock(self):
         path = fd.askopenfilename(filetypes=[("Previous dataset / split report", "*.zip *.json")])
         if path:
             self.frozen = dataset.frozen_report(path)
+            self.deployment.holdout = None
             self.lock_note.configure(text=f"Fixed test set · {len(self.frozen)} images")
             self.stats.configure(text="")
 
@@ -394,14 +419,14 @@ class Studio:
                                             for s, n in report["stats"].items())+f"\nReserved new images from fixed test sites: {len(report['reserved_from_test_sites'])}")
 
     def preview(self):
-        self.summarize(dataset.plan(self.project, *self.options())[0])
+        self.summarize(dataset.plan(self.project, *self.options(),holdout=self.deployment.holdout)[0])
 
     def export(self):
         options = self.options()
         fmt = self.fmt.get()
         path = fd.asksaveasfilename(defaultextension=".zip", filetypes=[("Training dataset", "*.zip")])
         if path:
-            self.work("Exporting images and annotations…", lambda: dataset.export(self.project, path, fmt, *options),
+            self.work("Exporting images and annotations…", lambda: dataset.export(self.project, path, fmt, *options,holdout=self.deployment.holdout),
                       lambda r: (self.summarize(r), self.status.set(f"Exported {Path(path).name}")))
 
 

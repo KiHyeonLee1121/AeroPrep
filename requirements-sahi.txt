@@ -1,0 +1,2 @@
+-r requirements-tiling.txt
+sahi>=0.11.19,<0.15
