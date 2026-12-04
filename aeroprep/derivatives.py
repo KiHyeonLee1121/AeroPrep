@@ -133,7 +133,7 @@ def tile_objects(objects, window):
 
 
 def simulate(image, objects, condition, severity, seed):
-    if condition not in CONDITIONS or not 0 < severity <= 1:
+    if condition not in CONDITIONS or not (0 < severity <= 1 or condition == "baseline" and severity == 0):
         raise ValueError("Invalid stress condition or severity (0,1].")
     w, h = image.size
     matrix = np.eye(3)
@@ -212,20 +212,30 @@ def variants(image, objects, key, split, options):
                 dict(kind="tile", window=window, overlap=plan["overlap"], edge=plan["edge"]),
             )
     elif mode == "stress":
+        levels = options.get("severities", [options.get("severity")])
+        if (
+            not levels
+            or any(type(n) not in (float, int) or not 0 < n <= 1 for n in levels)
+            or len(set(levels)) != len(levels)
+        ):
+            raise ValueError("Choose distinct finite severities in (0,1].")
+        seed = (int(key[:16], 16) + options["seed"]) % (2**64)
         for cond in options["conditions"]:
-            seed = (int(key[:16], 16) + options["seed"]) % (2**64)
-            result, labels, matrix = simulate(image, objects, cond, options["severity"], seed)
-            yield (
-                f"{key}-{cond}",
-                result,
-                labels,
-                dict(
-                    kind="simulation",
-                    condition=cond,
-                    severity=options["severity"],
-                    seed=seed,
-                    homography=matrix,
-                ),
-            )
+            for severity in [0.0] if cond == "baseline" else sorted(levels):
+                group = f"{cond}-{severity}" if cond != "baseline" and len(levels) > 1 else cond
+                result, labels, matrix = simulate(image, objects, cond, severity, seed)
+                yield (
+                    f"{key}-{group}",
+                    result,
+                    labels,
+                    dict(
+                        kind="simulation",
+                        condition=cond,
+                        group=group,
+                        severity=severity,
+                        seed=seed,
+                        homography=matrix,
+                    ),
+                )
     else:
         yield key, image, objects, dict(kind="original")

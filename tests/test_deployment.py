@@ -418,3 +418,22 @@ class DeploymentTests(unittest.TestCase):
         (edge,) = site_graph.candidates(p)
         self.assertIn("color", edge["evidence"])
         self.assertFalse(p["images"]["a"]["site"])
+
+    def test_stress_sweep_shares_one_baseline_per_parent(self):
+        path = self.dir / "sweep.zip"
+        options = dict(
+            mode="stress",
+            conditions=["baseline", "defocus", "noise"],
+            severities=[0.25, 0.75],
+            model_input=self.cfg["model_input"],
+            seed=9,
+            split="val",
+        )
+        report = dataset.export(self.data, path, "COCO", [1, 1, 1], 42, options=options)
+        parents = report["stats"]["val"]["images"]
+        self.assertEqual(report["exported_counts"]["val"], parents * 5)
+        self.assertEqual(report["simulated_geometry"]["baseline"]["images"], parents)
+        with ZipFile(path) as z:
+            records = json.loads(z.read("provenance.json"))
+            levels = {r["transform"]["severity"] for r in records}
+            self.assertEqual(levels, {0, 0.25, 0.75})

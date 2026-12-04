@@ -173,13 +173,19 @@ def evaluate(archive, model_path, threshold=0.25, tick=lambda: None):
         cats = {c["name"]: c["id"] for c in doc["categories"]}
         if set(names) != set(cats):
             raise ValueError("Model class names must match the dataset's canonical class names.")
+        levels = {}
         groups, labels, predictions = defaultdict(list), defaultdict(list), defaultdict(list)
         for ann in doc["annotations"]:
             labels[ann["image_id"]].append(ann)
         for sample in doc["images"]:
             tick()
             name = sample["file_name"]
-            cond = provenance[name]["transform"]["condition"]
+            transform_info = provenance[name]["transform"]
+            cond = transform_info.get("group", transform_info["condition"])
+            levels[cond] = dict(
+                condition=transform_info["condition"],
+                severity=0 if cond == "baseline" else transform_info["severity"],
+            )
             groups[cond].append(sample)
             with Image.open(BytesIO(z.read(name))) as im:
                 for label, score, (x, y, u, v), mask in predict(im.convert("RGB")):
@@ -210,12 +216,13 @@ def evaluate(archive, model_path, threshold=0.25, tick=lambda: None):
                 recall = base["per_class"][label]["recall"]
                 if m["recall"] is not None and recall is not None and m["recall"] < recall:
                     feedback.append(
-                        dict(class_name=label, condition=cond, metric=kind, recall_drop=recall - m["recall"])
+                        dict(class_name=label, **levels[cond], metric=kind, recall_drop=recall - m["recall"])
                     )
     with open(model_path, "rb") as fp:
         model_hash = file_digest(fp, "sha256").hexdigest()
     return dict(
         results=results,
+        levels=levels,
         feedback=feedback,
         model_sha256=model_hash,
         class_names=names,

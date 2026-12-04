@@ -342,7 +342,32 @@ class Workbench:
         if sel and self.result and sel[0].isdigit():
             idx = int(sel[0])
             if idx < len(self.result["rows"]):
-                self.write(formatted(self.result["rows"][idx]))
+                row = self.result["rows"][idx]
+                self.write(formatted(row))
+                if "severity" in row and "mAP" in row:
+                    self.trend(row)
+
+    def trend(self, row):
+        self.chart.delete("all")
+        values = sorted(
+            (r["severity"], r["mAP"])
+            for r in self.result["rows"]
+            if r.get("metric") == row["metric"]
+            and r["condition"] in {"baseline", row["condition"]}
+            and r.get("mAP") is not None
+        )
+        self.chart.create_text(
+            8, 10, anchor="w", text=f"{row['condition']} · {row['metric']} mAP by simulated severity"
+        )
+        previous = None
+        for severity, score in values:
+            x, y = 55 + 400 * severity, 85 - 55 * score
+            if previous:
+                self.chart.create_line(*previous, x, y, fill="#316896", width=2)
+            self.chart.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#316896", outline="")
+            self.chart.create_text(x, 100, text=f"{severity:g}")
+            self.chart.create_text(x, y - 9, text=f"{score:.3f}")
+            previous = x, y
 
     def save_result(self):
         if self.result is None:
@@ -592,19 +617,17 @@ class Workbench:
         model = self.cfg()["model_input"]
         choice = prompt_choice(self.parent, "Evaluation split", ["val", "test"])
         if choice:
-            v = ask.askfloat(
+            v = ask.askstring(
                 "Simulation intensity",
-                "Severity, greater than 0 and at most 1",
-                initialvalue=0.5,
-                minvalue=0.001,
-                maxvalue=1,
+                "One or more distinct levels in (0,1], separated by commas",
+                initialvalue="0.5",
             )
             if v:
                 self.derived(
                     dict(
                         mode="stress",
                         conditions=list(derivatives.CONDITIONS),
-                        severity=v,
+                        severities=[float(n.strip()) for n in v.split(",")],
                         model_input=model,
                         seed=self.studio.options()[1],
                         split=choice,
@@ -626,7 +649,7 @@ class Workbench:
                 self.show(
                     "Simulated model evaluation",
                     [
-                        dict(condition=k, metric=kind, **scores)
+                        dict(**r["levels"][k], metric=kind, **scores)
                         for k, v in r["results"].items()
                         for kind, scores in v.items()
                     ],

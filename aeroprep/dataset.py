@@ -182,7 +182,7 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                     if stress:
                         from .imaging import transform
                         sx,sy,_,_ = transform((w,h),options["model_input"])
-                        stats = geometry_stats.setdefault(lineage["condition"],dict(images=0,objects=0,short_under_8px=0,
+                        stats = geometry_stats.setdefault(lineage["group"],dict(images=0,objects=0,short_under_8px=0,
                                                                                shortest_input_px=None))
                         stats["images"] += 1
                         for obj in objects:
