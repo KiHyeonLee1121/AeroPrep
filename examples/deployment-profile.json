@@ -1,0 +1,55 @@
+{
+  "version": 2,
+  "name": "Oblique inspection example",
+  "sensor": "Example RGB camera",
+  "image_px": [
+    1920,
+    1080
+  ],
+  "fov_deg": [
+    75,
+    48
+  ],
+  "model_input": {
+    "width": 640,
+    "height": 640,
+    "resize": "letterbox",
+    "allow_upscale": true
+  },
+  "distance_m": [
+    2,
+    5
+  ],
+  "incidence_deg": [
+    0,
+    45
+  ],
+  "view": "oblique",
+  "environment": "outdoor",
+  "lighting": "low",
+  "exposure": "auto",
+  "motion_blur_px": [
+    0,
+    2
+  ],
+  "objects_m": {
+    "panel": [
+      0.12,
+      0.08
+    ]
+  },
+  "coverage_goals": [
+    {
+      "class_name": "panel",
+      "view": "oblique",
+      "lighting": "low",
+      "min_surface_distance_m": 3,
+      "object_short_side_px": {
+        "lt": 32
+      },
+      "min_unique_images": 12,
+      "min_confirmed_sites": 3,
+      "min_sessions": 2
+    }
+  ]
+}

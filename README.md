@@ -5,7 +5,7 @@
 
 <p align="center">Aerial image dataset preparation, built around real-world sites.</p>
 
-[Open the desktop guide](examples/desktop.md) · [Windows builds](https://github.com/KiHyeonLee1121/AeroPrep/actions/workflows/checks.yml)
+[Desktop guide](examples/desktop.md) · [Deployment workflow, feature status and optional runtimes](examples/deployment.md) · [Windows builds](https://github.com/KiHyeonLee1121/AeroPrep/actions/workflows/checks.yml)
 
 ## Overview
 
@@ -48,7 +48,7 @@ The application is designed around four main steps.
 
 ### 1. Import CVAT Task Backups
 
-AeroPrep is intended to read multiple ZIP archives created using CVAT’s Backup Task functionality.
+AeroPrep reads multiple ZIP archives created using CVAT’s Backup Task functionality. The desktop can also open a folder of original images for quality and deployment review.
 
 The import process extracts images, class definitions, and annotations while resolving the relationship between annotation frame indices and their corresponding image files.
 
@@ -107,7 +107,7 @@ All images belonging to a particular site remain within the same split.
 
 This helps prevent site-level data leakage and provides a more meaningful way to evaluate how well a model generalizes to previously unseen locations.
 
-The planned export formats are:
+Available export formats include:
 
 * YOLO Object Detection
 * YOLO Instance Segmentation
@@ -115,7 +115,7 @@ The planned export formats are:
 
 Alongside the exported dataset, AeroPrep generates a report containing image provenance, site assignments, split assignments, and dataset statistics.
 
-Users will also be able to preserve a fixed test set across dataset revisions, making it easier to compare model performance as training data and annotations improve.
+Users can preserve a fixed test set across dataset revisions, making it easier to compare model performance as training data and annotations improve.
 
 ## Example Use Case
 
@@ -148,10 +148,10 @@ AeroPrep builds on established open-source computer vision and data processing t
 | Project | Intended Role in AeroPrep |
 | --- | --- |
 | CVAT | Task backup structure, image and annotation parsing |
-| FiftyOne | Image similarity analysis and candidate retrieval through FiftyOne Brain |
+| FiftyOne | Candidate retrieval via FiftyOne Brain was considered in the design. The desktop currently builds a bounded local index. |
 | OpenCV | Local feature extraction, feature matching, and geometric verification |
-| scikit-learn | Group-aware dataset splitting |
-| SAHI | Potential future support for image slicing and small-object dataset preparation |
+| scikit-learn | Group-aware splitting reference. AeroPrep implements its own fixed-holdout and whole-site balancing constraints. |
+| SAHI | Optional tile-window generator for adaptive training export |
 
 AeroPrep’s primary contribution is the integration of these tools into a workflow specifically designed for aerial imagery.
 
@@ -224,15 +224,9 @@ AeroPrep is designed as a local application. Users should be able to prepare dat
 
 The intended result is a desktop application that handles the entire dataset preparation workflow, from importing raw annotation backups to exporting a dataset ready for model training.
 
-## Future Direction
+## Deployment Workflow
 
-High-resolution aerial images often contain small objects that become difficult to recognize after resizing to a model’s input resolution.
-
-A future extension of AeroPrep may introduce image slicing based on approaches used by SAHI. This would allow large images to be divided into smaller tiles while transforming their annotations accordingly.
-
-Any tiles generated from the same source image must remain in the same dataset split. They must also inherit the site assignment of their parent image.
-
-This ensures that introducing image slicing does not create a new source of data leakage.
+The deployment workspace connects camera profiles, observed dataset coverage, site evidence and acquisition targets to split-aware training tiles and derived evaluation sets. The [deployment guide](examples/deployment.md) documents the shipped features, operating assumptions and optional dependencies.
 
 ## Project Scope
 
@@ -241,3 +235,61 @@ AeroPrep focuses on the work that takes place between annotation and model train
 It is intended for computer vision projects involving drone imagery, aerial inspection, infrastructure monitoring, and other applications where multiple images may represent the same physical location.
 
 The project aims to make that part of the machine learning pipeline easier to manage, easier to reproduce, and less prone to misleading evaluation results.
+
+Development Update — December 4, 2026
+
+Beyond Dataset Preparation
+
+AeroPrep began as a tool for preparing aerial image datasets, with a particular focus on preserving annotation provenance and preventing images of the same physical site from appearing across different dataset splits.
+
+The next stage of development extends that focus beyond dataset preparation. A dataset can be clean, well annotated, and technically ready for training while still failing to represent the environment in which a model will actually operate.
+
+This distinction is especially important in drone-based computer vision. Changes in camera distance, viewing angle, motion, lighting, and image resolution can significantly affect how objects appear in an image. A model that performs well on close-range photographs may struggle when deployed on a moving drone several meters away from the inspected surface.
+
+AeroPrep aims to make these differences visible before they become problems in the field.
+
+Built Around Real Deployment Conditions
+
+Rather than treating dataset quality as a property of images alone, AeroPrep will evaluate it in relation to the intended deployment environment.
+
+Camera characteristics, operating distances, viewing angles, target object sizes, and model input resolutions will provide the context for assessing whether a dataset adequately represents its intended application.
+
+The goal is not to predict model accuracy from image statistics alone. It is to identify gaps between available training data and real operating conditions, while making the evidence and limitations of each assessment explicit.
+
+From Data Analysis to Data Collection
+
+Identifying a weakness in a dataset is useful, but knowing how to address that weakness is equally important.
+
+AeroPrep will connect dataset coverage analysis with practical data acquisition guidance. Instead of reporting only that a class is underrepresented, it will help identify which object sizes, viewing conditions, capture sessions, and physical sites require additional attention.
+
+This approach also recognizes that collecting more images is not always the same as collecting more useful information. A large number of photographs from a single site may contribute less diversity than a smaller collection gathered across several independent locations.
+
+Evaluation That Reflects the Real World
+
+Reliable evaluation requires more than a conventional random train, validation, and test split.
+
+AeroPrep will continue to develop its site-aware approach to dataset splitting, with stronger mechanisms for identifying related images, preserving fixed evaluation sets, tracking derived images, and detecting potential data leakage.
+
+The project will also explore deployment-oriented stress testing using controlled image transformations and existing trained models. These tests are intended to reveal potential weaknesses under changing visual conditions, not to replace real-world validation.
+
+A Connected Data Engineering Workflow
+
+The broader direction of AeroPrep is to connect data collection, annotation review, image analysis, dataset preparation, and model evaluation within a single local workflow.
+
+The planned development includes:
+
+* Deployment environment modeling
+* Multidimensional dataset coverage analysis
+* Evidence-based physical site identification
+* Automated data acquisition guidance
+* Adaptive image tiling
+* Dataset diversity and redundancy analysis
+* Deployment-oriented model stress testing
+* Flight metadata integration
+* Dataset versioning and evaluation reliability
+
+These capabilities are intended to work together. Findings from dataset analysis should inform data collection, while findings from model evaluation should help guide the next revision of the dataset.
+
+AeroPrep is not intended to replace annotation platforms or model training frameworks. Its role is to help connect those tools with the practical requirements of real-world computer vision deployment.
+
+The long-term objective is to make aerial computer vision datasets not only easier to prepare, but also more representative, traceable, and reliable when used to develop systems that operate outside controlled training environments.
