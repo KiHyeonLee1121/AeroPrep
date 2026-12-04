@@ -39,6 +39,24 @@ def features(image):
 
 
 def evidence(first, second):
+    try:
+        import cv2
+    except ImportError:
+        cv2 = None
+    if cv2 is not None:
+        orb = cv2.ORB_create(nfeatures=1000)
+        features_ab = [orb.detectAndCompute(np.asarray(im.convert("L")), None) for im in (first,second)]
+        (kp, left), (kq, right) = features_ab
+        if left is None or right is None or len(right)<2:
+            return 0, 0
+        matches = [m for m,n in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(left,right,k=2)
+                   if m.distance < .75*n.distance]
+        if len(matches)<4:
+            return len(matches), 0
+        a = np.float32([kp[m.queryIdx].pt for m in matches])
+        b = np.float32([kq[m.trainIdx].pt for m in matches])
+        _, mask = cv2.findHomography(a,b,cv2.RANSAC,3.)
+        return len(matches), int(mask.sum()) if mask is not None else 0
     p, d = features(first)
     q, e = features(second)
     if min(len(d), len(e)) < 3:

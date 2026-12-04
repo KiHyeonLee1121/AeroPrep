@@ -7,11 +7,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
-import numpy as np
 from PIL import Image
 
 from .backup import inspect_backup
-from .imaging import coordinate_image, geometry
+from .imaging import coordinate_image, geometry, quality
+from .audit_config import capture
 
 
 def new_project():
@@ -39,11 +39,14 @@ def load(path):
     return project
 
 
-def read_image(archive, source, digest):
+def read_image(archive, source, digest, inspect=False):
     data = archive.read(source["path"])
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"Source image changed: {source['path']}")
     with Image.open(BytesIO(data)) as original:
+        if inspect:
+            source["capture"] = capture(original)
+            source["bytes"] = len(data)
         image, ok = coordinate_image(original, source["manifest"])
     if not ok:
         raise ValueError(f"Unconfirmed annotation coordinates: {source['path']}")
@@ -65,7 +68,8 @@ def import_archive(project, path):
                           manifest=[f["width"], f["height"]], objects=[], errors=[], tags=[])
             size, descriptor = None, None
             try:
-                image = read_image(archive, source, digest)
+                image = read_image(archive, source, digest, inspect=True)
+                source["quality"] = quality(image)
                 size = list(image.size)
                 # A small intensity grid retains layout for rotation-aware candidate retrieval.
                 descriptor = list(image.convert("L").resize((16, 16), Image.Resampling.BOX).tobytes())
@@ -131,26 +135,5 @@ def selected(project, row):
 
 
 def candidates(project):
-    keys = [k for k, r in sorted(project["images"].items()) if r["descriptor"] and not r["excluded"]]
-    if len(keys) < 2:
-        return []
-    grids = np.asarray([project["images"][k]["descriptor"]
-                       for k in keys], dtype=np.float32).reshape(-1, 16, 16)
-    vectors = (grids - grids.mean(axis=(1, 2), keepdims=True)).reshape(-1, 256)
-    norms = np.linalg.norm(vectors, axis=1)
-    vectors /= np.maximum(norms[:, None], 1)
-    rotations = [np.rot90(vectors.reshape(-1, 16, 16), r, axes=(1, 2)
-                          ).reshape(-1, 256).T.copy() for r in range(4)]
-    rejected = {tuple(p) for p in project["rejected"]}
-    found = {}
-    for start in range(0, len(keys), 64):
-        batch = vectors[start:start+64]
-        scores = np.maximum.reduce([batch @ other for other in rotations])
-        for idx, values in enumerate(scores, start):
-            values[idx] = -1
-            for j in np.argsort(-values, kind="stable")[:5]:
-                pair = tuple(sorted((keys[idx], keys[j])))
-                a, b = (project["images"][k]["site"] for k in pair)
-                if values[j] >= .65 and pair not in rejected and not (a and a == b):
-                    found[pair] = float(values[j])
-    return sorted(found.items(), key=lambda item: (-item[1], item[0]))
+    from .site_graph import candidates as edges
+    return [(tuple(edge["pair"]),edge["similarity"]) for edge in edges(project)]

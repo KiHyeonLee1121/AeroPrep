@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from . import reliability
+from .flight import metadata
 from .imaging import area
 from .project import mapped, read_image, selected
 
@@ -27,10 +29,12 @@ def frozen_report(path):
         report = json.loads(Path(path).read_text(encoding="utf-8"))
     if report.get("version") != 1 or not isinstance(report.get("assignments"), dict):
         raise ValueError("Choose a previous AeroPrep split report or export ZIP.")
-    return {k: v["site"] for k, v in report["assignments"].items() if v["split"] == "test"}
+    return reliability.FixedSet(report)
 
 
-def plan(project, ratios, seed, frozen=None):
+def plan(project, ratios, seed, frozen=None, holdout=None):
+    if reliability.contradictions(project):
+        raise ValueError("Contradictory site review decisions.")
     if len(ratios) != 3 or any(not math.isfinite(x) or x < 0 for x in ratios) or sum(ratios) <= 0:
         raise ValueError("Enter three nonnegative split weights.")
     by_site = defaultdict(list)
@@ -49,9 +53,24 @@ def plan(project, ratios, seed, frozen=None):
         by_site[row["site"]].append(key)
     if not chosen:
         raise ValueError("No included images.")
+    if holdout:
+        if frozen is not None:
+            raise ValueError("Clear the fixed set before designing a new holdout.")
+        field,value = holdout
+        if field not in {"site_id","environment","lighting","view","session"} or not value:
+            raise ValueError("Invalid holdout condition.")
+        hold_sites = {site for site,keys in by_site.items() if any(
+            metadata(project["images"][k])[0].get(field)==value for k in keys)}
+        if not hold_sites or len(hold_sites)==len(by_site):
+            raise ValueError("Holdout needs matching sites and independent development sites.")
+        frozen = {k:s for s in hold_sites for k in by_site[s]}
     fixed = frozen or {}
     if any(k not in chosen or project["images"][k]["site"] != site for k, site in fixed.items()):
         raise ValueError("A fixed test image is missing, excluded or assigned to a different site.")
+    locked = getattr(frozen,"manifest",None)
+    if locked and (locked["classes"]!=reliability.classes(project) or any(
+            reliability.signature(project,k,chosen[k])!=locked["labels"][k] for k in fixed)):
+        raise ValueError("A fixed test label or class index changed.")
     locked_sites = set(fixed.values())
     assignments = {k: dict(site=s, split="test") for k, s in fixed.items()}
     reserved = sorted(k for s in locked_sites for k in by_site[s] if k not in fixed)
@@ -63,10 +82,21 @@ def plan(project, ratios, seed, frozen=None):
         raise ValueError(
             "Insufficient independent sites for the requested nonempty splits. Adjust split weights.")
     total = sum(len(by_site[s]) for s in sites)
+    site_features = {s:reliability.strata(project,by_site[s],chosen) for s in sites}
+    totals = Counter()
+    for features in site_features.values():
+        totals.update(features)
+    distributions = {s:Counter() for s in targets}
     for i, site in enumerate(sites):
         empty = [s for s in targets if not counts[s]]
         options = empty if len(sites)-i == len(empty) else targets
-        split = max(options, key=lambda s: targets[s]*total/sum(targets.values())-counts[s])
+        def deficit(s):
+            share = targets[s]/sum(targets.values())
+            f = site_features[site]
+            balance = sum((share-distributions[s][k]/totals[k])*v for k,v in f.items())/max(1,sum(f.values()))
+            return share-counts[s]/max(1,total)+balance
+        split = max(options,key=deficit)
+        distributions[split].update(site_features[site])
         counts[split] += len(by_site[site])
         assignments.update({k: dict(site=site, split=split) for k in by_site[site]})
     stats = {}
@@ -76,7 +106,13 @@ def plan(project, ratios, seed, frozen=None):
             project, project["images"][k]["sources"][chosen[k]]))
         stats[split] = dict(images=len(keys), sites=len(
             {assignments[k]["site"] for k in keys}), objects=dict(objects))
+    settings = dict(ratios=list(ratios),seed=seed,holdout=holdout,algorithm="group-balance-v2")
+    manifest = reliability.manifest(project,assignments,chosen,settings)
+    if locked and locked["profile_digest"]!=manifest["profile_digest"]:
+        raise ValueError("Fixed test deployment profile changed.")
+    imbalance = {s:[list(k) for k in totals if not distributions[s][k]] for s in targets}
     return dict(version=1, seed=seed, ratios=list(ratios), assignments=assignments,
+                manifest=manifest,missing_strata=imbalance,
                 reserved_from_test_sites=reserved, stats=stats), chosen
 
 
