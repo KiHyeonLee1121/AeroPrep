@@ -3,9 +3,9 @@ from html import escape
 import json
 import math
 from pathlib import Path
-from zipfile import ZipFile
+from .backup import open_source
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from .imaging import coordinate_image, transform
 
@@ -19,8 +19,9 @@ def link(row):
 
 
 def preview(root, row, model):
-    with ZipFile(row["archive"]) as archive, archive.open(row["path"]) as fp, Image.open(fp) as src:
-        image, _ = coordinate_image(src, row["manifest_size"])
+    with open_source(row["archive"]) as archive, archive.open(row["path"]) as fp, Image.open(fp) as src:
+        image = (ImageOps.exif_transpose(src).convert("RGB") if row.get("unannotated_folder") else
+                 coordinate_image(src,row["manifest_size"])[0])
     original = image.copy()
     original.thumbnail((320, 240))
     overlay = original.copy()

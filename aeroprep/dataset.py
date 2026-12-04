@@ -11,6 +11,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from . import derivatives, integrity, reliability
 from .flight import metadata
+from .backup import open_source
 from .imaging import area
 from .project import mapped, read_image, selected
 
@@ -166,7 +167,7 @@ def export(project, path, fmt, ratios, seed, frozen=None, *, options=None, holdo
                 row = project["images"][key]
                 src = row["sources"][choices[key]]
                 if src["archive"] not in archives:
-                    archives[src["archive"]] = stack.enter_context(ZipFile(src["archive"]))
+                    archives[src["archive"]] = stack.enter_context(open_source(src["archive"]))
                 image = read_image(archives[src["archive"]], src, key)
                 sources = [{k:s[k] for k in ("archive","task","frame","path","objects","tags","errors")} for s in row["sources"]]
                 if options:

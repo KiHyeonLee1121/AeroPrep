@@ -6,7 +6,7 @@ from argparse import Namespace
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog as fd, messagebox, simpledialog, ttk
-from zipfile import ZipFile
+from .backup import open_source
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -32,7 +32,7 @@ class Studio:
         top = ttk.Frame(root, padding=8)
         top.pack(fill="x")
         for name, fn in [("Open project", self.open_project), ("New project", self.new),
-                         ("Import backups", self.add), ("Audit backups", self.audit_backups)]:
+                         ("Import backups", self.add), ("Import image folder",self.add_folder), ("Audit backups", self.audit_backups)]:
             self.button(top, name, fn)
         ttk.Label(top, textvariable=self.status).pack(side="left", padx=12)
         tabs = ttk.Notebook(root)
@@ -168,6 +168,13 @@ class Studio:
 
     def add(self):
         files = fd.askopenfilenames(filetypes=[("CVAT task backup", "*.zip")])
+        self.import_sources(files)
+
+    def add_folder(self):
+        path = fd.askdirectory(title="Folder containing original images")
+        self.import_sources([path] if path else [])
+
+    def import_sources(self,files):
         if not files:
             return
         if not self.path:
@@ -291,7 +298,7 @@ class Studio:
 
     def render(self, key, idx, labels):
         source = self.project["images"][key]["sources"][idx]
-        with ZipFile(source["archive"]) as z:
+        with open_source(source["archive"]) as z:
             image = projects.read_image(z, source, key)
         w, h = image.size
         image.thumbnail((440, 235))

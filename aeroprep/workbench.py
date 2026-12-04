@@ -9,6 +9,7 @@ from threading import Event
 import tkinter as tk
 from tkinter import filedialog as fd, simpledialog as ask, ttk
 from zipfile import ZipFile
+from .backup import open_source
 from contextlib import ExitStack
 
 from PIL import ImageDraw, ImageTk
@@ -62,7 +63,7 @@ def enrich(data, tick):
                 if src.get("size") and "quality" not in src:
                     path = src["archive"]
                     if path not in archives:
-                        archives[path] = stack.enter_context(ZipFile(path))
+                        archives[path] = stack.enter_context(open_source(path))
                     image = project.read_image(archives[path], src, key, inspect=True)
                     src["quality"] = quality(image)
 
@@ -504,7 +505,7 @@ class Workbench:
 
         def work():
             plan = derivatives.recommend(src["size"], objects, cfg["model_input"])
-            with ZipFile(src["archive"]) as z:
+            with open_source(src["archive"]) as z:
                 image = project.read_image(z, src, key)
             draw = ImageDraw.Draw(image)
             for window in plan["windows"]:

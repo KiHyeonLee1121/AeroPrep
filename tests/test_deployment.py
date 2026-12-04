@@ -317,3 +317,64 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(stamp, 1.0)
         self.assertEqual(obs["altitude_ellipsoid_m"], 30.0)
         self.assertNotIn("surface_distance_m", obs)
+
+    def test_plain_image_project_and_audit(self):
+        from argparse import Namespace
+        from aeroprep import audit
+
+        folder = self.dir / "capture"
+        folder.mkdir()
+        Image.new("RGB", (80, 60)).save(folder / "sample.png")
+        p = project.new_project()
+        project.import_archive(p, folder)
+        (row,) = p["images"].values()
+        row["site"] = "manual-site"
+        with self.assertRaisesRegex(ValueError, "background"):
+            dataset.plan(p, [1, 0, 0], 1)
+        row["background"] = True
+        path = self.dir / "plain.zip"
+        dataset.export(p, path, "COCO", [1, 0, 0], 1)
+        self.assertEqual(
+            audit.run(Namespace(backups=[folder], profile=None, metadata=None, out=self.dir / "audit")), 0
+        )
+        with ZipFile(path) as z:
+            from aeroprep.integrity import verify
+
+            self.assertGreater(verify(z)["verified_members"], 0)
+
+    @unittest.skipUnless(find_spec("pyulog"), "ULog extra")
+    def test_ulog_timestamped_attitude(self):
+        import struct
+
+        path = self.dir / "attitude.ulg"
+
+        def message(kind, body):
+            return struct.pack("<HB", len(body), ord(kind)) + body
+
+        name = b"vehicle_attitude"
+        fmt = name + b":uint64_t timestamp;float[4] q;"
+        path.write_bytes(
+            b"ULog\x01\x12\x35"
+            + struct.pack("<BQ", 1, 1000000)
+            + message("F", fmt)
+            + message("A", struct.pack("<BH", 0, 7) + name)
+            + message("D", struct.pack("<HQffff", 7, 2000000, 1, 0, 0, 0))
+        )
+        stamp, _, fields = next(flight.ulog_records(path))
+        self.assertEqual(stamp, 2)
+        self.assertEqual(fields["pitch_deg"], 0)
+        self.assertNotIn("incidence_deg", fields)
+
+    def test_ambiguous_clock_sample_is_unknown(self):
+        path = self.dir / "samples.csv"
+        path.write_text("time_s,lighting,surface_distance_m\n10,low,2\n10,low,4\n12,day,6\n")
+        k = self.keys[0]
+        row = self.data["images"][k]
+        row["sources"][0]["capture"] = dict(capture_epoch_s=10)
+        flight.integrate(self.data, path, self.archive, tolerance_s=2)
+        values, _ = flight.metadata(row)
+        self.assertNotIn("surface_distance_m", values)
+        self.assertEqual(values["lighting"], "low")
+        row["sources"][0]["capture"]["capture_epoch_s"] = 11
+        flight.integrate(self.data, path, self.archive, tolerance_s=2)
+        self.assertNotIn("lighting", flight.metadata(row)[0])

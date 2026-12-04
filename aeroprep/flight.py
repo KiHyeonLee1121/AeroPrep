@@ -128,11 +128,17 @@ def ulog_records(path):
 
 
 def mcap_records(path):
-    from mcap_ros2.reader import read_ros2_messages
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
 
-    for record in read_ros2_messages(path):
-        msg = record.ros_msg
-        kind = record.schema.name.split("/")[-1]
+    with open(path, "rb") as fp:
+        reader = make_reader(fp, decoder_factories=[DecoderFactory()])
+        yield from ros_observations(reader)
+
+
+def ros_observations(reader):
+    for schema, channel, record, msg in reader.iter_decoded_messages():
+        kind = schema.name.split("/")[-1]
         fields = {}
         if kind == "NavSatFix" and msg.status.status >= 0:
             fields.update(latitude=msg.latitude, longitude=msg.longitude, altitude_ellipsoid_m=msg.altitude)
@@ -145,7 +151,7 @@ def mcap_records(path):
             continue
         fields["frame_id"] = msg.header.frame_id or "unspecified ROS frame"
         yield (
-            record.log_time_ns / 1e9,
+            record.log_time / 1e9,
             None,
             {k: v for k, v in fields.items() if k in TEXT or finite(v) is not None},
         )
@@ -167,6 +173,7 @@ def capture_time(source, utc_offset_h):
 def integrate(project, path, archive, offset_s=0.0, tolerance_s=0.25, utc_offset_h=None, tick=lambda: None):
     """log_time = camera_epoch + offset. Scope each run to the selected source archive."""
     path = Path(path)
+    archive = str(Path(archive).resolve())
     if (
         archive not in project["archives"]
         or finite(offset_s) is None
@@ -199,7 +206,15 @@ def integrate(project, path, archive, offset_s=0.0, tolerance_s=0.25, utc_offset
     series = {}
     for field, records in by_field.items():
         records.sort(key=lambda v: v[0])
-        series[field] = ([s for s, v in records], [v for s, v in records])
+        times, values = [], []
+        for stamp, value in records:
+            if times and times[-1] == stamp:
+                if values[-1] != value:
+                    values[-1] = None
+            else:
+                times.append(stamp)
+                values.append(value)
+        series[field] = times, values
     changes = {}
     found = set()
     for key, row in project["images"].items():
@@ -216,7 +231,13 @@ def integrate(project, path, archive, offset_s=0.0, tolerance_s=0.25, utc_offset
                 choices = [j for j in (i - 1, i) if 0 <= j < len(times)]
                 j = min(choices, key=lambda j: abs(times[j] - target))
                 delta = times[j] - target
-                if abs(delta) <= tolerance_s:
+                ambiguous = any(
+                    values[j] != values[k]
+                    and math.isclose(abs(delta), abs(times[k] - target), abs_tol=1e-9, rel_tol=0)
+                    for k in choices
+                    if k != j
+                )
+                if abs(delta) <= tolerance_s and values[j] is not None and not ambiguous:
                     evidence[field] = dict(value=values[j], delta_s=delta, log_time_s=times[j])
         if key in direct:
             evidence.update({k: dict(value=v, delta_s=None) for k, v in direct[key].items()})

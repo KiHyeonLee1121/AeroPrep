@@ -5,9 +5,9 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zipfile import ZipFile
+from .backup import open_source
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .backup import inspect_backup
 from .imaging import coordinate_image, geometry, quality
@@ -47,7 +47,10 @@ def read_image(archive, source, digest, inspect=False):
         if inspect:
             source["capture"] = capture(original)
             source["bytes"] = len(data)
-        image, ok = coordinate_image(original, source["manifest"])
+        if source.get("unannotated_folder"):
+            image, ok = ImageOps.exif_transpose(original).convert("RGB"), True
+        else:
+            image, ok = coordinate_image(original, source["manifest"])
     if not ok:
         raise ValueError(f"Unconfirmed annotation coordinates: {source['path']}")
     return image
@@ -59,12 +62,13 @@ def import_archive(project, path):
         raise ValueError(f"Already imported: {path}")
     task = inspect_backup(path)
     records = []
-    with ZipFile(path) as archive:
+    with open_source(path) as archive:
         for f in task["frames"]:
             if f["deleted"]:
                 continue
             digest = f["sha256"]
             source = dict(archive=path, task=task["task"], path=f["path"], frame=f["frame"],
+                          unannotated_folder=task.get("kind")=="image_folder",
                           manifest=[f["width"], f["height"]], objects=[], errors=[], tags=[])
             size, descriptor = None, None
             try:

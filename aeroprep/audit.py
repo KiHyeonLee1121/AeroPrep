@@ -3,14 +3,15 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .audit_config import capture, profile, sidecar
 from .audit_report import write_report
 from .backup import inspect_backups
 from .coverage import aggregate, iou
+from .backup import open_source
 from .imaging import coordinate_image, geometry, measure, quality
 
 
@@ -49,7 +50,11 @@ def frame_report(task, frame, archive, metadata, model):
         with archive.open(frame["path"]) as fp, Image.open(fp) as src:
             fmt = src.format
             row["capture"] = capture(src)
-            image, ok = coordinate_image(src, (frame["width"], frame["height"]))
+            if task.get("kind")=="image_folder":
+                row["unannotated_folder"] = True
+                image,ok = ImageOps.exif_transpose(src).convert("RGB"),True
+            else:
+                image, ok = coordinate_image(src, (frame["width"], frame["height"]))
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, BadZipFile, Image.DecompressionBombError) as err:
         row["status"] = "unsupported_or_unrecognized" if isinstance(
             err, UnidentifiedImageError) else "decode_failed"
@@ -99,7 +104,7 @@ def run(args):
     for task in inspected["tasks"]:
         labels.update(task["labels"])
         selection = []
-        with ZipFile(task["archive"]) as archive:
+        with open_source(task["archive"]) as archive:
             for frame in task["frames"]:
                 key = task["archive"], frame["path"]
                 selection.append(frame_report(task, frame, archive, meta.pop(key, {}), cfg["model_input"]))
